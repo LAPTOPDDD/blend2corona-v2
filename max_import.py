@@ -771,14 +771,191 @@ def assignments(old, g, shaders, cache, ids):
     return cache[pairs], dict(pairs)
 
 
-def populate_material_editor(materials, multi_cache):
-    ordered = sorted(materials.values(), key=lambda m: str(m.name).casefold())
-    ordered.extend(multi_cache.values())
+def populate_material_editor(materials, multi_cache, primary_mtl=None):
+    ordered = []
+    if primary_mtl is not None:
+        ordered.append(primary_mtl)
+    for m in sorted(materials.values(), key=lambda m: str(m.name).casefold()):
+        if m not in ordered:
+            ordered.append(m)
+    for m in multi_cache.values():
+        if m not in ordered:
+            ordered.append(m)
     for idx, mtl in enumerate(ordered[:24]):
         try:
             rt.meditMaterials[idx] = mtl
         except Exception:
             pass
+
+
+REMAP_POLY_IDS = '''(fn bcbRemapPolyMatIDs obj oldToNew = (
+    local n = polyop.getNumFaces obj
+    for f = 1 to n do (
+        local oldId = polyop.getFaceMatID obj f
+        local newId = undefined
+        for pair in oldToNew do (
+            if pair[1] == oldId do (newId = pair[2]; exit)
+        )
+        if newId != undefined do polyop.setFaceMatID obj f newId
+    )
+))'''
+
+SET_ALL_POLY_ID = '''(fn bcbSetAllPolyMatID obj newId = (
+    local n = polyop.getNumFaces obj
+    if n > 0 do polyop.setFaceMatID obj #{1..n} newId
+))'''
+
+
+def collapse_to_single_editable_poly(mesh_nodes, all_new_nodes, asset_name, materials_dict):
+    """Convert all imported model meshes to Editable_Poly and attach into ONE single Editable_Poly
+    with a unified Multi/Sub-Object material (remapping every face's Material ID accurately),
+    clean identity XForm, bottom-center pivot, and single TurboSmooth if all parts used SubD.
+    """
+    if not mesh_nodes:
+        return None, None
+
+    remap_fn = rt.execute(REMAP_POLY_IDS)
+    set_all_fn = rt.execute(SET_ALL_POLY_ID)
+
+    # 1. Inspect TurboSmooth across all mesh parts
+    ts_levels = []
+    for n in mesh_nodes:
+        ts_mod = None
+        for mod in n.modifiers:
+            if rt.classOf(mod) == rt.TurboSmooth:
+                ts_mod = mod
+                break
+        ts_levels.append((int(ts_mod.iterations), int(ts_mod.renderIterations if ts_mod.useRenderIterations else ts_mod.iterations)) if ts_mod else None)
+
+    all_have_ts = all(x is not None for x in ts_levels)
+    max_ts_lvl = max((x[0] for x in ts_levels if x is not None), default=0)
+    max_ts_rlvl = max((x[1] for x in ts_levels if x is not None), default=0)
+
+    # 2. Collect all unique leaf materials in deterministic name order -> assign unified 1-based slot IDs
+    leaf_by_handle = {}
+    for n in mesh_nodes:
+        mat = n.material
+        if mat is None:
+            continue
+        if rt.isProperty(mat, 'materialIDList'):
+            for sub in mat.materialList:
+                if sub is not None:
+                    leaf_by_handle[hid(sub)] = sub
+        else:
+            leaf_by_handle[hid(mat)] = mat
+
+    ordered_leaves = sorted(leaf_by_handle.values(), key=lambda m: str(m.name).casefold())
+    slot_by_handle = {hid(m): idx + 1 for idx, m in enumerate(ordered_leaves)}
+
+    if len(ordered_leaves) == 1:
+        unified_mtl = ordered_leaves[0]
+    elif len(ordered_leaves) > 1:
+        multi = rt.MultiMaterial(numsubs=len(ordered_leaves))
+        multi.name = asset_name
+        for i, sub in enumerate(ordered_leaves):
+            multi.materialIDList[i] = i + 1
+            multi.materialList[i] = sub
+            multi.names[i] = str(sub.name)
+        unified_mtl = multi
+    else:
+        unified_mtl = None
+
+    # 3. Prepare each mesh: make unique, detach hierarchy (keep world transform), convert to Editable_Poly, remap MatIDs
+    prepared = []
+    max_uv_ch = 0
+    for n in mesh_nodes:
+        orig_mat = n.material
+        # Make instance unique so convertToPoly / MatID edit never mutates a sibling
+        try:
+            rt.InstanceMgr.MakeObjectsUnique(n, rt.Name('individual'))
+        except Exception:
+            pass
+        tm = n.transform
+        n.parent = None
+        n.transform = tm
+
+        # If ALL parts share SubD, strip per-part TurboSmooth so we keep a light pure-quad cage
+        # and re-apply ONE TurboSmooth on the collapsed master Editable_Poly.
+        if all_have_ts:
+            for idx in range(len(n.modifiers) - 1, -1, -1):
+                if rt.classOf(n.modifiers[idx]) == rt.TurboSmooth:
+                    rt.deleteModifier(n, idx + 1)
+
+        rt.convertToPoly(n)
+
+        # Track highest supported UV map channel
+        for ch in range(1, 5):
+            if rt.polyop.getMapSupport(n, ch):
+                max_uv_ch = max(max_uv_ch, ch)
+
+        # Remap Material IDs to unified MultiMaterial slots
+        if orig_mat is not None:
+            if rt.isProperty(orig_mat, 'materialIDList'):
+                pairs = rt.Array()
+                for old_k, sub in zip(orig_mat.materialIDList, orig_mat.materialList):
+                    if sub is not None and hid(sub) in slot_by_handle:
+                        rt.append(pairs, rt.Array(int(old_k), int(slot_by_handle[hid(sub)])))
+                if len(pairs) > 0:
+                    remap_fn(n, pairs)
+            elif hid(orig_mat) in slot_by_handle:
+                set_all_fn(n, int(slot_by_handle[hid(orig_mat)]))
+
+        prepared.append(n)
+
+    # Ensure every part initializes map channels 1..max_uv_ch before attach so UVs are never dropped
+    if max_uv_ch > 0:
+        for n in prepared:
+            for ch in range(1, max_uv_ch + 1):
+                if not rt.polyop.getMapSupport(n, ch):
+                    rt.polyop.defaultMapFaces(n, ch)
+
+    # 4. Create a clean empty Editable_Poly at world origin with exact identity transform (Reset XForm clean!)
+    master = rt.Box(length=1.0, width=1.0, height=1.0, pos=rt.Point3(0.0, 0.0, 0.0))
+    rt.convertToPoly(master)
+    nf_box = int(rt.polyop.getNumFaces(master))
+    if nf_box > 0:
+        rt.polyop.deleteFaces(master, rt.BitArray(*range(1, nf_box + 1)))
+    if max_uv_ch > 0:
+        for ch in range(1, max_uv_ch + 1):
+            if not rt.polyop.getMapSupport(master, ch):
+                rt.polyop.setMapSupport(master, ch, True)
+
+    # Attach every mesh cleanly into master (transforms into master's world-aligned identity space)
+    # Clear n.material before attach so 3ds Max never auto-remaps our unified Material IDs!
+    for n in prepared:
+        n.material = None
+        rt.polyop.attach(master, n)
+
+    master.name = asset_name
+    if unified_mtl is not None:
+        master.material = unified_mtl
+
+    # Place pivot cleanly at bottom-center (standard 3DDD / marketplace placement)
+    lo, hi = rt.nodeGetBoundingBox(master, rt.Matrix3(1))
+    master.pivot = rt.Point3(0.5 * (float(lo[0]) + float(hi[0])), 0.5 * (float(lo[1]) + float(hi[1])), float(lo[2]))
+
+    # Re-apply ONE non-destructive TurboSmooth modifier if all merged parts were SubD cages
+    if all_have_ts and (max_ts_lvl > 0 or max_ts_rlvl > 0):
+        ts = rt.TurboSmooth()
+        ts.iterations = max(0, max_ts_lvl)
+        ts.useRenderIterations = (max_ts_rlvl != max_ts_lvl)
+        ts.renderIterations = max(0, max_ts_rlvl)
+        ts.isolineDisplay = True
+        rt.addModifier(master, ts)
+
+    # Re-parent imported CoronaLights to master and clean up orphaned empty helpers
+    for obj in list(all_new_nodes):
+        if not rt.isValidNode(obj) or hid(obj) == hid(master):
+            continue
+        sc = rt.superClassOf(obj)
+        if sc == rt.light:
+            tm = obj.transform
+            obj.parent = master
+            obj.transform = tm
+        elif sc == rt.helper and len(obj.children) == 0:
+            rt.delete(obj)
+
+    return master, unified_mtl
 
 
 def resolve_hdri():
@@ -994,7 +1171,7 @@ def append_corona_guide(root, report):
     md_path.write_text(text.rstrip() + '\n' + '\n'.join(lines) + '\n', 'utf8')
 
 
-def import_package(path, setup_studio=False, width=1200, height=1200, passes=16, exposure_ev=0.35, bg_mode='DARK', class_overrides=None):
+def import_package(path, setup_studio=False, width=1200, height=1200, passes=16, exposure_ev=0.35, bg_mode='DARK', class_overrides=None, collapse_single=True):
     data, files, root = package(path)
     units = float(rt.units.decodeValue('1m'))
     sh = LegacyShadersV2(files, units, class_overrides=class_overrides)
@@ -1136,7 +1313,22 @@ def import_package(path, setup_studio=False, width=1200, height=1200, passes=16,
             )
             report['triangles'] += g['triangles']
 
-        populate_material_editor(materials, multi_cache)
+        primary_mtl = None
+        if collapse_single and mesh_nodes:
+            master_node, unified_mtl = collapse_to_single_editable_poly(
+                mesh_nodes, new_nodes(), data['asset'], materials
+            )
+            if master_node is not None:
+                mesh_nodes = [master_node]
+                primary_mtl = unified_mtl
+                report['collapsed_single_poly'] = True
+                report['collapsed_object_name'] = str(master_node.name)
+                report['collapsed_base_faces'] = int(master_node.baseObject.GetNumFaces())
+                report['collapsed_material'] = str(unified_mtl.name) if unified_mtl is not None else None
+        else:
+            report['collapsed_single_poly'] = False
+
+        populate_material_editor(materials, multi_cache, primary_mtl=primary_mtl)
 
         report['unique_meshes'] = len(masters)
         report['instances'] = len(old_mats) - len(masters)
@@ -1183,6 +1375,7 @@ def main():
     overwrite = os.environ.get('BCB_OVERWRITE', '0').strip() in ('1', 'true', 'TRUE', 'yes', 'YES')
     no_studio = os.environ.get('BCB_NO_STUDIO', '0').strip() in ('1', 'true', 'TRUE', 'yes', 'YES')
     no_render = os.environ.get('BCB_NO_RENDER', '0').strip() in ('1', 'true', 'TRUE', 'yes', 'YES')
+    collapse_single = os.environ.get('BCB_COLLAPSE_SINGLE', '1').strip() not in ('0', 'false', 'FALSE', 'no', 'NO')
     passes = int(os.environ.get('BCB_PASSES', '16'))
     width = int(os.environ.get('BCB_WIDTH', '1200'))
     height = int(os.environ.get('BCB_HEIGHT', '1200'))
@@ -1222,6 +1415,7 @@ def main():
             exposure_ev=exposure_ev,
             bg_mode=bg_mode,
             class_overrides=class_overrides,
+            collapse_single=collapse_single,
         )
 
         if out_max:

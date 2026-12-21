@@ -17,8 +17,9 @@ if not defined BCB_EXPOSURE   set "BCB_EXPOSURE=0.35"
 if not defined BCB_BG_MODE    set "BCB_BG_MODE=DARK"
 if not defined BCB_PASSES     set "BCB_PASSES=16"
 if not defined BCB_WIDTH      set "BCB_WIDTH=1200"
-if not defined BCB_HEIGHT     set "BCB_HEIGHT=1200"
-if not defined BCB_OVERWRITE  set "BCB_OVERWRITE=1"
+if not defined BCB_HEIGHT          set "BCB_HEIGHT=1200"
+if not defined BCB_OVERWRITE       set "BCB_OVERWRITE=1"
+if not defined BCB_COLLAPSE_SINGLE set "BCB_COLLAPSE_SINGLE=1"
 if defined BCB_SCRIPTS_DIR set "SCRIPT_DIR=%BCB_SCRIPTS_DIR%"
 
 if not defined BLENDER_EXE (

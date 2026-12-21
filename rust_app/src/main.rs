@@ -727,6 +727,18 @@ impl App {
                         {
                             self.cfg.save();
                         }
+                        if ui
+                            .add_enabled(
+                                !self.running,
+                                egui::Checkbox::new(&mut self.cfg.collapse_single, "Объединить всё в один Editable Poly (Multi/Sub-Object)"),
+                            )
+                            .on_hover_text(
+                                "Переводит все детали модели в Editable Poly и склеивает их в один объект с переносом всех материалов в Multi/Sub-Object и пивотом снизу по центру (стандарт 3DDD).",
+                            )
+                            .changed()
+                        {
+                            self.cfg.save();
+                        }
 
                         ui.add_space(4.0);
                         egui::Grid::new("render_grid_v2")
@@ -1405,11 +1417,51 @@ fn apply_studio_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = egui::Color32::from_rgb(24, 26, 31);
     visuals.panel_fill = egui::Color32::from_rgb(24, 26, 31);
-    visuals.selection.bg_fill = egui::Color32::from_rgb(170, 122, 46);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 220, 145));
-    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(38, 41, 49);
-    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(52, 56, 66);
-    ctx.set_visuals(visuals);
+    visuals.extreme_bg_color = egui::Color32::from_rgb(18, 20, 25);
+    visuals.faint_bg_color = egui::Color32::from_rgb(30, 33, 40);
+    visuals.override_text_color = Some(egui::Color32::from_rgb(234, 239, 247));
+
+    visuals.selection.bg_fill = egui::Color32::from_rgb(176, 126, 48);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(255, 224, 150));
+
+    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(32, 35, 43);
+    visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(32, 35, 43);
+    visuals.widgets.noninteractive.fg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(225, 231, 242));
+    visuals.widgets.noninteractive.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(64, 70, 84));
+
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(44, 48, 58);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(44, 48, 58);
+    visuals.widgets.inactive.fg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(232, 237, 246));
+    visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(78, 86, 102));
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(60, 65, 78);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(60, 65, 78);
+    visuals.widgets.hovered.fg_stroke =
+        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(255, 255, 255));
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(225, 175, 85));
+
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(76, 82, 98);
+    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(76, 82, 98);
+    visuals.widgets.active.fg_stroke =
+        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(255, 255, 255));
+
+    visuals.widgets.open.bg_fill = egui::Color32::from_rgb(52, 56, 68);
+    visuals.widgets.open.weak_bg_fill = egui::Color32::from_rgb(52, 56, 68);
+    visuals.widgets.open.fg_stroke =
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(245, 248, 252));
+
+    // Lock our high-contrast dark studio palette for BOTH Dark & Light OS themes so Windows Light Mode
+    // can never switch labels to black text on our dark panels!
+    ctx.options_mut(|opt| {
+        opt.theme_preference = egui::ThemePreference::Dark;
+    });
+    ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
+    ctx.set_visuals_of(egui::Theme::Light, visuals);
 }
 
 fn load_window_icon() -> Option<egui::IconData> {

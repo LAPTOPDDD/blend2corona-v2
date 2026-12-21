@@ -390,6 +390,7 @@ where
         .env("BCB_HEIGHT", cfg.height.to_string())
         .env("BCB_OVERWRITE", if cfg.overwrite { "1" } else { "0" })
         .env("BCB_NO_RENDER", if cfg.do_render { "0" } else { "1" })
+        .env("BCB_COLLAPSE_SINGLE", if cfg.collapse_single { "1" } else { "0" })
         .env("BCB_CLASS_OVERRIDES", &overrides_json)
         .creation_flags(CREATE_NO_WINDOW);
 

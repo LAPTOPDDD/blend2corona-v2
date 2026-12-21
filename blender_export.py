@@ -1442,10 +1442,27 @@ def run_export(folder, scope='AUTO', collection='', bake_size=2048, lights=True,
 
         if folder.exists():
             if overwrite:
-                shutil.rmtree(folder)
+                try:
+                    shutil.rmtree(folder)
+                    tmp.rename(folder)
+                except PermissionError:
+                    # Windows Explorer often holds a handle on an open output directory:
+                    # replace files in-place cleanly instead of failing with WinError 32.
+                    old_maps = folder / 'maps'
+                    if old_maps.exists():
+                        shutil.rmtree(old_maps, ignore_errors=True)
+                    for item in tmp.iterdir():
+                        dst_item = folder / item.name
+                        if item.is_dir():
+                            shutil.copytree(item, dst_item, dirs_exist_ok=True)
+                        else:
+                            shutil.copy2(item, dst_item)
+                    shutil.rmtree(tmp, ignore_errors=True)
             else:
                 folder.rmdir()
-        tmp.rename(folder)
+                tmp.rename(folder)
+        else:
+            tmp.rename(folder)
         print(
             'EXPORTED:', folder,
             'passport:', passport_file.name if passport_file else 'AUTO',
